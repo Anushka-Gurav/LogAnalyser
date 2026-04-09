@@ -1,17 +1,24 @@
 # Production Failure Analyser - PRD
 
 ## Original Problem Statement
-Build a complete AI-Powered Production Failure Analyser dashboard that simulates a running production service, lets users inject failure scenarios, and uses the Gemini API to automatically analyse metrics and logs — delivering severity, root cause, evidence, and recommended actions.
+Build a complete AI-Powered Production Failure Analyser dashboard like Prometheus + Grafana that:
+- Simulates a running production service
+- Allows users to inject failure scenarios
+- Allows users to upload log PDFs and graph images for analysis
+- Uses Groq API (llama-3.3-70b-versatile) to automatically analyze metrics and logs
+- Delivers: Description of error, Severity, Recommendations
+- Detects "No errors" when system is healthy
 
 ## Tech Stack
 - **Backend**: FastAPI (Python) with WebSocket support
 - **Frontend**: React with Chart.js for visualization
-- **AI**: Google Gemini API (gemini-2.0-flash model)
+- **AI**: Groq API (llama-3.3-70b-versatile model)
 - **Real-time**: WebSocket for live metrics and log streaming
 - **Charts**: Chart.js via npm package
+- **File Processing**: PyPDF2 for PDF extraction, Pillow for images
 
 ## User Personas
-1. **DevOps Engineer**: Monitors production systems, needs quick incident analysis
+1. **DevOps Engineer**: Monitors production systems, uploads logs for analysis
 2. **SRE**: Wants to understand failure patterns and root causes
 3. **Developer**: Tests deployment scenarios before production
 
@@ -21,59 +28,50 @@ Build a complete AI-Powered Production Failure Analyser dashboard that simulates
 3. 5 pre-built failure scenarios
 4. Auto-trigger AI analysis on threshold breach
 5. Manual analysis trigger button
-6. Color-coded metric status indicators
-7. Real-time charts for key metrics
+6. File upload for log PDFs and graph images
+7. AI analysis output format:
+   - hasError: true/false
+   - description: Error description
+   - severity: critical/high/medium/low/healthy
+   - recommendation: Array of solution steps
 
 ## What's Been Implemented
 ### April 9, 2026
 - [x] FastAPI backend with WebSocket support
+- [x] Groq API integration (llama-3.3-70b-versatile)
 - [x] 7 real-time metrics: CPU, Memory, RPS, Error Rate, Disk, DB Response, Connections
 - [x] 5 failure scenarios: memory_leak, db_timeout, api_failure, disk_full, deployment_regression
-- [x] Realistic log simulation with scenario-specific error messages
-- [x] Auto-trigger AI analysis when thresholds breached (30s cooldown)
-- [x] Gemini API integration (gemini-2.0-flash model)
-- [x] React dashboard with Chart.js charts
+- [x] Prometheus/Grafana-like dark theme UI
+- [x] Two tabs: Dashboard and Upload & Analyze
+- [x] Log file upload (PDF, TXT, LOG)
+- [x] Graph image upload with description field
+- [x] AI analysis with structured output format
 - [x] Color-coded metrics (green/yellow/red)
-- [x] System Logs panel with formatted entries
-- [x] Failure injection buttons
-- [x] Resolve All button
-- [x] Analyse Now manual trigger
-- [x] Connection status indicator
-- [x] Active scenario badge
+- [x] Real-time charts with Chart.js
 
 ## API Endpoints
 - `GET /api/health` - Health check
-- `POST /api/inject` - Inject failure scenario `{"scenario": "memory_leak"}`
+- `POST /api/inject` - Inject failure scenario
 - `POST /api/analyse` - Trigger manual AI analysis
+- `POST /api/upload-logs` - Upload and analyze log files
+- `POST /api/upload-graph` - Upload and analyze graph images
 - `WS /api/ws` - WebSocket for real-time updates
 
-## WebSocket Message Types
-- `metrics` - Real-time metric data
-- `log` - System log entries
-- `ai_analysis` - AI analysis results
-- `scenario_changed` - Scenario change notifications
-
-## Prioritized Backlog
-
-### P0 (Critical) - DONE
-- [x] Core metrics simulation
-- [x] WebSocket real-time updates
-- [x] Failure scenario injection
-- [x] Basic UI with charts
-
-### P1 (High Priority) - DONE
-- [x] AI analysis integration
-- [x] Auto-trigger on threshold breach
-- [x] Log simulation with realistic messages
-
-### P2 (Nice to Have)
-- [ ] Historical metrics storage
-- [ ] Multiple dashboard views
-- [ ] Custom threshold configuration
-- [ ] Export analysis reports
+## AI Analysis Response Format
+```json
+{
+  "hasError": true/false,
+  "description": "Clear description of the issue",
+  "severity": "critical|high|medium|low|healthy",
+  "recommendation": ["Step 1", "Step 2", "Step 3"],
+  "affectedComponents": ["component1", "component2"],
+  "rootCause": "Root cause explanation",
+  "estimatedImpact": "Impact description"
+}
+```
 
 ## Next Tasks
-1. Add historical metrics persistence (MongoDB)
-2. Implement custom threshold configuration UI
-3. Add email/Slack notifications on critical alerts
-4. Create deployment regression detection ML model
+1. Add vision API support for actual graph image analysis
+2. Implement historical analysis storage
+3. Add alerting rules configuration
+4. Export analysis reports as PDF
