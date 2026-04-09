@@ -1,0 +1,1179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Production Failure Analyser</title>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --bg-primary: #0d1117;
+      --bg-secondary: #161b22;
+      --bg-tertiary: #21262d;
+      --border-color: #30363d;
+      --text-primary: #e6edf3;
+      --text-secondary: #8b949e;
+      --text-muted: #6e7681;
+      --accent-blue: #58a6ff;
+      --accent-green: #3fb950;
+      --accent-yellow: #d29922;
+      --accent-orange: #db6d28;
+      --accent-red: #f85149;
+      --accent-purple: #a371f7;
+    }
+
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, sans-serif;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* Top Bar */
+    .top-bar {
+      background: var(--bg-secondary);
+      border-bottom: 1px solid var(--border-color);
+      padding: 16px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
+
+    .app-title {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 20px;
+      font-weight: 600;
+    }
+
+    .app-title i {
+      color: var(--accent-red);
+      font-size: 24px;
+    }
+
+    .status-section {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+
+    .connection-status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent-red);
+      transition: background 0.3s;
+    }
+
+    .status-dot.connected {
+      background: var(--accent-green);
+      box-shadow: 0 0 8px var(--accent-green);
+    }
+
+    .scenario-badge {
+      background: var(--bg-tertiary);
+      border: 1px solid var(--border-color);
+      padding: 6px 14px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .scenario-badge.active {
+      background: rgba(248, 81, 73, 0.15);
+      border-color: var(--accent-red);
+      color: var(--accent-red);
+    }
+
+    /* Main Layout */
+    .main-container {
+      display: grid;
+      grid-template-columns: 1fr 420px;
+      gap: 20px;
+      padding: 20px 24px;
+      max-width: 1800px;
+      margin: 0 auto;
+    }
+
+    @media (max-width: 1200px) {
+      .main-container {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    /* Panels */
+    .panel {
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .panel-header {
+      background: var(--bg-tertiary);
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .panel-title {
+      font-size: 14px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .panel-title i {
+      color: var(--accent-blue);
+    }
+
+    .panel-content {
+      padding: 18px;
+    }
+
+    /* Metrics Grid */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+
+    .metric-card {
+      background: var(--bg-tertiary);
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      padding: 16px;
+      transition: all 0.3s ease;
+    }
+
+    .metric-card:hover {
+      border-color: var(--accent-blue);
+      transform: translateY(-2px);
+    }
+
+    .metric-label {
+      font-size: 11px;
+      color: var(--text-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 8px;
+    }
+
+    .metric-value {
+      font-size: 28px;
+      font-weight: 700;
+      font-family: 'JetBrains Mono', monospace;
+      transition: color 0.3s;
+    }
+
+    .metric-unit {
+      font-size: 14px;
+      color: var(--text-secondary);
+      font-weight: 400;
+    }
+
+    .metric-card.status-green .metric-value { color: var(--accent-green); }
+    .metric-card.status-yellow .metric-value { color: var(--accent-yellow); }
+    .metric-card.status-red .metric-value { color: var(--accent-red); }
+
+    /* Charts */
+    .charts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+
+    .chart-container {
+      background: var(--bg-tertiary);
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      padding: 16px;
+      height: 220px;
+    }
+
+    .chart-title {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-bottom: 12px;
+      font-weight: 500;
+    }
+
+    .chart-wrapper {
+      height: calc(100% - 30px);
+    }
+
+    /* AI Analysis Panel */
+    .ai-panel {
+      height: fit-content;
+    }
+
+    .ai-content {
+      padding: 0;
+    }
+
+    .analysis-waiting {
+      padding: 40px 20px;
+      text-align: center;
+      color: var(--text-secondary);
+    }
+
+    .analysis-waiting i {
+      font-size: 48px;
+      margin-bottom: 16px;
+      opacity: 0.5;
+    }
+
+    .analysis-result {
+      animation: fadeIn 0.3s ease;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .severity-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 16px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin: 16px;
+    }
+
+    .severity-critical {
+      background: rgba(248, 81, 73, 0.15);
+      color: var(--accent-red);
+      border: 1px solid var(--accent-red);
+    }
+
+    .severity-high {
+      background: rgba(219, 109, 40, 0.15);
+      color: var(--accent-orange);
+      border: 1px solid var(--accent-orange);
+    }
+
+    .severity-medium {
+      background: rgba(210, 153, 34, 0.15);
+      color: var(--accent-yellow);
+      border: 1px solid var(--accent-yellow);
+    }
+
+    .severity-low {
+      background: rgba(63, 185, 80, 0.15);
+      color: var(--accent-green);
+      border: 1px solid var(--accent-green);
+    }
+
+    .severity-unknown {
+      background: rgba(139, 148, 158, 0.15);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-color);
+    }
+
+    .analysis-section {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .analysis-section:last-child {
+      border-bottom: none;
+    }
+
+    .section-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 8px;
+    }
+
+    .section-content {
+      font-size: 14px;
+      line-height: 1.6;
+    }
+
+    .section-content ul {
+      list-style: none;
+      padding: 0;
+    }
+
+    .section-content li {
+      position: relative;
+      padding-left: 18px;
+      margin-bottom: 6px;
+    }
+
+    .section-content li::before {
+      content: '→';
+      position: absolute;
+      left: 0;
+      color: var(--accent-blue);
+    }
+
+    .affected-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .affected-tag {
+      background: var(--bg-primary);
+      border: 1px solid var(--border-color);
+      padding: 4px 10px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    /* Logs Panel */
+    .logs-panel {
+      margin-top: 16px;
+    }
+
+    .logs-container {
+      height: 280px;
+      overflow-y: auto;
+      background: var(--bg-primary);
+      border-radius: 8px;
+      padding: 12px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      line-height: 1.8;
+    }
+
+    .logs-container::-webkit-scrollbar {
+      width: 8px;
+    }
+
+    .logs-container::-webkit-scrollbar-track {
+      background: var(--bg-tertiary);
+      border-radius: 4px;
+    }
+
+    .logs-container::-webkit-scrollbar-thumb {
+      background: var(--border-color);
+      border-radius: 4px;
+    }
+
+    .log-entry {
+      display: flex;
+      gap: 12px;
+      padding: 4px 0;
+      border-bottom: 1px solid rgba(48, 54, 61, 0.5);
+    }
+
+    .log-timestamp {
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .log-level {
+      flex-shrink: 0;
+      width: 50px;
+      font-weight: 600;
+    }
+
+    .log-level.INFO { color: var(--text-secondary); }
+    .log-level.WARN { color: var(--accent-yellow); }
+    .log-level.ERROR { color: var(--accent-red); }
+
+    .log-service {
+      color: var(--accent-purple);
+      flex-shrink: 0;
+    }
+
+    .log-message {
+      color: var(--text-primary);
+      flex: 1;
+      word-break: break-word;
+    }
+
+    /* Bottom Controls */
+    .bottom-bar {
+      background: var(--bg-secondary);
+      border-top: 1px solid var(--border-color);
+      padding: 16px 24px;
+      position: sticky;
+      bottom: 0;
+    }
+
+    .controls-container {
+      max-width: 1800px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .failure-buttons {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .inject-btn {
+      background: var(--bg-tertiary);
+      border: 1px solid var(--border-color);
+      color: var(--text-primary);
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .inject-btn:hover {
+      background: var(--bg-primary);
+      border-color: var(--accent-blue);
+    }
+
+    .inject-btn.active {
+      background: rgba(248, 81, 73, 0.15);
+      border-color: var(--accent-red);
+      color: var(--accent-red);
+    }
+
+    .inject-btn i {
+      font-size: 14px;
+    }
+
+    .action-buttons {
+      display: flex;
+      gap: 10px;
+    }
+
+    .resolve-btn {
+      background: var(--accent-green);
+      border: none;
+      color: #000;
+      padding: 10px 20px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .resolve-btn:hover {
+      background: #4eca61;
+      transform: translateY(-1px);
+    }
+
+    .analyse-btn {
+      background: var(--accent-blue);
+      border: none;
+      color: #000;
+      padding: 10px 20px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .analyse-btn:hover {
+      background: #79b8ff;
+      transform: translateY(-1px);
+    }
+
+    .analyse-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    /* Loading spinner */
+    .spinner {
+      display: inline-block;
+      width: 16px;
+      height: 16px;
+      border: 2px solid rgba(255,255,255,0.3);
+      border-radius: 50%;
+      border-top-color: #fff;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .pulse {
+      animation: pulse 1.5s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+
+    /* Responsive */
+    @media (max-width: 768px) {
+      .top-bar {
+        flex-direction: column;
+        gap: 12px;
+        text-align: center;
+      }
+
+      .main-container {
+        padding: 12px;
+      }
+
+      .metrics-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+
+      .controls-container {
+        flex-direction: column;
+      }
+
+      .failure-buttons {
+        justify-content: center;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- Top Bar -->
+  <header class="top-bar">
+    <div class="app-title">
+      <i class="fas fa-bolt"></i>
+      Production Failure Analyser
+    </div>
+    <div class="status-section">
+      <div class="connection-status">
+        <span class="status-dot" id="connectionDot"></span>
+        <span id="connectionText">Disconnected</span>
+      </div>
+      <div class="scenario-badge" id="scenarioBadge">No Active Scenario</div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="main-container">
+    <!-- Left Column -->
+    <div class="left-column">
+      <!-- Metrics Panel -->
+      <div class="panel metrics-panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <i class="fas fa-chart-line"></i>
+            Live Metrics
+          </div>
+        </div>
+        <div class="panel-content">
+          <div class="metrics-grid" id="metricsGrid">
+            <div class="metric-card" data-metric="cpuUsage">
+              <div class="metric-label">CPU Usage</div>
+              <div class="metric-value"><span id="cpuValue">--</span><span class="metric-unit">%</span></div>
+            </div>
+            <div class="metric-card" data-metric="memoryUsage">
+              <div class="metric-label">Memory Usage</div>
+              <div class="metric-value"><span id="memoryValue">--</span><span class="metric-unit">%</span></div>
+            </div>
+            <div class="metric-card" data-metric="requestsPerSecond">
+              <div class="metric-label">Requests/sec</div>
+              <div class="metric-value"><span id="rpsValue">--</span><span class="metric-unit"></span></div>
+            </div>
+            <div class="metric-card" data-metric="errorRate">
+              <div class="metric-label">Error Rate</div>
+              <div class="metric-value"><span id="errorValue">--</span><span class="metric-unit">%</span></div>
+            </div>
+            <div class="metric-card" data-metric="diskUsage">
+              <div class="metric-label">Disk Usage</div>
+              <div class="metric-value"><span id="diskValue">--</span><span class="metric-unit">%</span></div>
+            </div>
+            <div class="metric-card" data-metric="dbResponseTime">
+              <div class="metric-label">DB Response</div>
+              <div class="metric-value"><span id="dbValue">--</span><span class="metric-unit">ms</span></div>
+            </div>
+            <div class="metric-card" data-metric="activeConnections">
+              <div class="metric-label">Connections</div>
+              <div class="metric-value"><span id="connValue">--</span><span class="metric-unit"></span></div>
+            </div>
+          </div>
+
+          <!-- Charts -->
+          <div class="charts-grid">
+            <div class="chart-container">
+              <div class="chart-title">CPU & Memory Usage</div>
+              <div class="chart-wrapper">
+                <canvas id="cpuMemoryChart"></canvas>
+              </div>
+            </div>
+            <div class="chart-container">
+              <div class="chart-title">Error Rate</div>
+              <div class="chart-wrapper">
+                <canvas id="errorChart"></canvas>
+              </div>
+            </div>
+            <div class="chart-container">
+              <div class="chart-title">DB Response Time</div>
+              <div class="chart-wrapper">
+                <canvas id="dbChart"></canvas>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Logs Panel -->
+      <div class="panel logs-panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <i class="fas fa-terminal"></i>
+            System Logs
+          </div>
+          <span id="logCount" style="font-size: 12px; color: var(--text-muted);">0 entries</span>
+        </div>
+        <div class="panel-content">
+          <div class="logs-container" id="logsContainer"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Column - AI Analysis -->
+    <div class="right-column">
+      <div class="panel ai-panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <i class="fas fa-brain"></i>
+            AI Analysis
+          </div>
+          <span id="analysisTime" style="font-size: 11px; color: var(--text-muted);"></span>
+        </div>
+        <div class="ai-content" id="aiContent">
+          <div class="analysis-waiting">
+            <i class="fas fa-satellite-dish"></i>
+            <p>Monitoring for anomalies...</p>
+            <p style="font-size: 12px; margin-top: 8px;">Analysis will trigger automatically when thresholds are breached</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Bottom Controls -->
+  <footer class="bottom-bar">
+    <div class="controls-container">
+      <div class="failure-buttons">
+        <button class="inject-btn" data-scenario="memory_leak" data-testid="inject-memory-leak">
+          <i class="fas fa-memory"></i>
+          Memory Leak
+        </button>
+        <button class="inject-btn" data-scenario="db_timeout" data-testid="inject-db-timeout">
+          <i class="fas fa-database"></i>
+          DB Timeout
+        </button>
+        <button class="inject-btn" data-scenario="api_failure" data-testid="inject-api-failure">
+          <i class="fas fa-plug"></i>
+          API Failure
+        </button>
+        <button class="inject-btn" data-scenario="disk_full" data-testid="inject-disk-full">
+          <i class="fas fa-hdd"></i>
+          Disk Full
+        </button>
+        <button class="inject-btn" data-scenario="deployment_regression" data-testid="inject-deployment">
+          <i class="fas fa-code-branch"></i>
+          Deployment Regression
+        </button>
+      </div>
+      <div class="action-buttons">
+        <button class="resolve-btn" id="resolveBtn" data-testid="resolve-all">
+          <i class="fas fa-check-circle"></i>
+          Resolve All
+        </button>
+        <button class="analyse-btn" id="analyseBtn" data-testid="analyse-btn">
+          <i class="fas fa-robot"></i>
+          Analyse Now
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // Configuration
+    const API_BASE = window.location.origin;
+    const WS_URL = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
+    const MAX_DATA_POINTS = 60;
+    const MAX_LOGS = 100;
+
+    // State
+    let ws = null;
+    let currentScenario = 'none';
+    let isAnalysing = false;
+    let logs = [];
+
+    // Chart data buffers
+    const chartData = {
+      labels: [],
+      cpu: [],
+      memory: [],
+      error: [],
+      db: []
+    };
+
+    // Threshold definitions
+    const thresholds = {
+      cpuUsage: { warn: 70, critical: 90 },
+      memoryUsage: { warn: 70, critical: 85 },
+      errorRate: { warn: 5, critical: 10 },
+      diskUsage: { warn: 80, critical: 90 },
+      dbResponseTime: { warn: 1000, critical: 2000 },
+      requestsPerSecond: { warn: 50, critical: 20 },
+      activeConnections: { warn: 180, critical: 200 }
+    };
+
+    // DOM Elements
+    const connectionDot = document.getElementById('connectionDot');
+    const connectionText = document.getElementById('connectionText');
+    const scenarioBadge = document.getElementById('scenarioBadge');
+    const aiContent = document.getElementById('aiContent');
+    const logsContainer = document.getElementById('logsContainer');
+    const logCount = document.getElementById('logCount');
+    const analysisTime = document.getElementById('analysisTime');
+    const analyseBtn = document.getElementById('analyseBtn');
+    const resolveBtn = document.getElementById('resolveBtn');
+    const injectBtns = document.querySelectorAll('.inject-btn');
+
+    // Initialize Charts
+    const chartOptions = {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      plugins: {
+        legend: {
+          display: true,
+          position: 'top',
+          labels: {
+            color: '#8b949e',
+            font: { size: 10 },
+            boxWidth: 12
+          }
+        }
+      },
+      scales: {
+        x: {
+          display: false
+        },
+        y: {
+          grid: { color: 'rgba(48, 54, 61, 0.5)' },
+          ticks: { color: '#8b949e', font: { size: 10 } }
+        }
+      }
+    };
+
+    const cpuMemoryChart = new Chart(document.getElementById('cpuMemoryChart'), {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [
+          {
+            label: 'CPU',
+            data: [],
+            borderColor: '#58a6ff',
+            backgroundColor: 'rgba(88, 166, 255, 0.1)',
+            fill: true,
+            tension: 0.3,
+            borderWidth: 2,
+            pointRadius: 0
+          },
+          {
+            label: 'Memory',
+            data: [],
+            borderColor: '#a371f7',
+            backgroundColor: 'rgba(163, 113, 247, 0.1)',
+            fill: true,
+            tension: 0.3,
+            borderWidth: 2,
+            pointRadius: 0
+          }
+        ]
+      },
+      options: { ...chartOptions, scales: { ...chartOptions.scales, y: { ...chartOptions.scales.y, max: 100 } } }
+    });
+
+    const errorChart = new Chart(document.getElementById('errorChart'), {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [{
+          label: 'Error Rate %',
+          data: [],
+          borderColor: '#f85149',
+          backgroundColor: 'rgba(248, 81, 73, 0.1)',
+          fill: true,
+          tension: 0.3,
+          borderWidth: 2,
+          pointRadius: 0
+        }]
+      },
+      options: chartOptions
+    });
+
+    const dbChart = new Chart(document.getElementById('dbChart'), {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [{
+          label: 'Response Time (ms)',
+          data: [],
+          borderColor: '#d29922',
+          backgroundColor: 'rgba(210, 153, 34, 0.1)',
+          fill: true,
+          tension: 0.3,
+          borderWidth: 2,
+          pointRadius: 0
+        }]
+      },
+      options: chartOptions
+    });
+
+    // WebSocket Connection
+    function connectWebSocket() {
+      ws = new WebSocket(WS_URL);
+
+      ws.onopen = () => {
+        connectionDot.classList.add('connected');
+        connectionText.textContent = 'Connected';
+        console.log('WebSocket connected');
+      };
+
+      ws.onclose = () => {
+        connectionDot.classList.remove('connected');
+        connectionText.textContent = 'Disconnected';
+        console.log('WebSocket disconnected, reconnecting...');
+        setTimeout(connectWebSocket, 3000);
+      };
+
+      ws.onerror = (error) => {
+        console.error('WebSocket error:', error);
+      };
+
+      ws.onmessage = (event) => {
+        const message = JSON.parse(event.data);
+        handleMessage(message);
+      };
+    }
+
+    // Handle WebSocket messages
+    function handleMessage(message) {
+      switch (message.type) {
+        case 'metrics':
+          updateMetrics(message.data);
+          break;
+        case 'log':
+          addLog(message.data);
+          break;
+        case 'ai_analysis':
+          renderAnalysis(message.data);
+          break;
+        case 'scenario_changed':
+          updateScenario(message.data.scenario);
+          break;
+      }
+    }
+
+    // Update metrics display
+    function updateMetrics(data) {
+      // Update metric cards
+      document.getElementById('cpuValue').textContent = data.cpuUsage;
+      document.getElementById('memoryValue').textContent = data.memoryUsage;
+      document.getElementById('rpsValue').textContent = data.requestsPerSecond;
+      document.getElementById('errorValue').textContent = data.errorRate;
+      document.getElementById('diskValue').textContent = data.diskUsage;
+      document.getElementById('dbValue').textContent = data.dbResponseTime;
+      document.getElementById('connValue').textContent = data.activeConnections;
+
+      // Update card colors
+      updateMetricStatus('cpuUsage', data.cpuUsage);
+      updateMetricStatus('memoryUsage', data.memoryUsage);
+      updateMetricStatus('errorRate', data.errorRate);
+      updateMetricStatus('diskUsage', data.diskUsage);
+      updateMetricStatus('dbResponseTime', data.dbResponseTime);
+      updateMetricStatusInverse('requestsPerSecond', data.requestsPerSecond);
+      updateMetricStatus('activeConnections', data.activeConnections);
+
+      // Update charts
+      const timeLabel = new Date(data.timestamp).toLocaleTimeString();
+      chartData.labels.push(timeLabel);
+      chartData.cpu.push(data.cpuUsage);
+      chartData.memory.push(data.memoryUsage);
+      chartData.error.push(data.errorRate);
+      chartData.db.push(data.dbResponseTime);
+
+      // Trim data
+      if (chartData.labels.length > MAX_DATA_POINTS) {
+        chartData.labels.shift();
+        chartData.cpu.shift();
+        chartData.memory.shift();
+        chartData.error.shift();
+        chartData.db.shift();
+      }
+
+      // Update chart displays
+      cpuMemoryChart.data.labels = chartData.labels;
+      cpuMemoryChart.data.datasets[0].data = chartData.cpu;
+      cpuMemoryChart.data.datasets[1].data = chartData.memory;
+      cpuMemoryChart.update('none');
+
+      errorChart.data.labels = chartData.labels;
+      errorChart.data.datasets[0].data = chartData.error;
+      errorChart.update('none');
+
+      dbChart.data.labels = chartData.labels;
+      dbChart.data.datasets[0].data = chartData.db;
+      dbChart.update('none');
+    }
+
+    function updateMetricStatus(metric, value) {
+      const card = document.querySelector(`[data-metric="${metric}"]`);
+      if (!card) return;
+
+      const thresh = thresholds[metric];
+      card.classList.remove('status-green', 'status-yellow', 'status-red');
+
+      if (value >= thresh.critical) {
+        card.classList.add('status-red');
+      } else if (value >= thresh.warn) {
+        card.classList.add('status-yellow');
+      } else {
+        card.classList.add('status-green');
+      }
+    }
+
+    function updateMetricStatusInverse(metric, value) {
+      const card = document.querySelector(`[data-metric="${metric}"]`);
+      if (!card) return;
+
+      const thresh = thresholds[metric];
+      card.classList.remove('status-green', 'status-yellow', 'status-red');
+
+      if (value <= thresh.critical) {
+        card.classList.add('status-red');
+      } else if (value <= thresh.warn) {
+        card.classList.add('status-yellow');
+      } else {
+        card.classList.add('status-green');
+      }
+    }
+
+    // Add log entry
+    function addLog(log) {
+      logs.unshift(log);
+      if (logs.length > MAX_LOGS) logs.pop();
+
+      const entry = document.createElement('div');
+      entry.className = 'log-entry';
+      entry.innerHTML = `
+        <span class="log-timestamp">${new Date(log.timestamp).toLocaleTimeString()}</span>
+        <span class="log-level ${log.level}">${log.level}</span>
+        <span class="log-service">[${log.service}]</span>
+        <span class="log-message">${log.message}</span>
+      `;
+
+      logsContainer.insertBefore(entry, logsContainer.firstChild);
+
+      // Remove excess entries
+      while (logsContainer.children.length > MAX_LOGS) {
+        logsContainer.removeChild(logsContainer.lastChild);
+      }
+
+      logCount.textContent = `${logs.length} entries`;
+    }
+
+    // Render AI analysis
+    function renderAnalysis(analysis) {
+      isAnalysing = false;
+      analyseBtn.disabled = false;
+      analyseBtn.innerHTML = '<i class="fas fa-robot"></i> Analyse Now';
+
+      const severityClass = `severity-${analysis.severity || 'unknown'}`;
+      const timestamp = analysis.timestamp ? new Date(analysis.timestamp).toLocaleTimeString() : '';
+      analysisTime.textContent = timestamp ? `Last updated: ${timestamp}` : '';
+
+      aiContent.innerHTML = `
+        <div class="analysis-result">
+          <span class="severity-badge ${severityClass}">
+            <i class="fas fa-${getSeverityIcon(analysis.severity)}"></i>
+            ${analysis.severity || 'Unknown'}
+          </span>
+
+          <div class="analysis-section">
+            <div class="section-label">Root Cause</div>
+            <div class="section-content">${analysis.rootCause || 'Unable to determine'}</div>
+          </div>
+
+          <div class="analysis-section">
+            <div class="section-label">Evidence</div>
+            <div class="section-content">
+              <ul>
+                ${(analysis.evidence || []).map(e => `<li>${e}</li>`).join('')}
+              </ul>
+            </div>
+          </div>
+
+          <div class="analysis-section">
+            <div class="section-label">Immediate Actions</div>
+            <div class="section-content">
+              <ul>
+                ${(analysis.immediateActions || []).map(a => `<li>${a}</li>`).join('')}
+              </ul>
+            </div>
+          </div>
+
+          <div class="analysis-section">
+            <div class="section-label">Affected Components</div>
+            <div class="section-content">
+              <div class="affected-tags">
+                ${(analysis.affectedComponents || []).map(c => `<span class="affected-tag">${c}</span>`).join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="analysis-section">
+            <div class="section-label">Estimated Impact</div>
+            <div class="section-content">${analysis.estimatedImpact || 'Impact assessment unavailable'}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    function getSeverityIcon(severity) {
+      const icons = {
+        critical: 'exclamation-circle',
+        high: 'exclamation-triangle',
+        medium: 'info-circle',
+        low: 'check-circle'
+      };
+      return icons[severity] || 'question-circle';
+    }
+
+    // Update scenario badge and buttons
+    function updateScenario(scenario) {
+      currentScenario = scenario;
+
+      // Update badge
+      if (scenario === 'none') {
+        scenarioBadge.textContent = 'No Active Scenario';
+        scenarioBadge.classList.remove('active');
+      } else {
+        const labels = {
+          memory_leak: 'Memory Leak',
+          db_timeout: 'DB Timeout',
+          api_failure: 'API Failure',
+          disk_full: 'Disk Full',
+          deployment_regression: 'Deployment Regression'
+        };
+        scenarioBadge.textContent = `Active: ${labels[scenario] || scenario}`;
+        scenarioBadge.classList.add('active');
+      }
+
+      // Update buttons
+      injectBtns.forEach(btn => {
+        if (btn.dataset.scenario === scenario) {
+          btn.classList.add('active');
+        } else {
+          btn.classList.remove('active');
+        }
+      });
+    }
+
+    // API calls
+    async function injectScenario(scenario) {
+      try {
+        const response = await fetch(`${API_BASE}/api/inject`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scenario })
+        });
+        const data = await response.json();
+        console.log('Scenario injected:', data);
+      } catch (error) {
+        console.error('Failed to inject scenario:', error);
+      }
+    }
+
+    async function triggerAnalysis() {
+      if (isAnalysing) return;
+
+      isAnalysing = true;
+      analyseBtn.disabled = true;
+      analyseBtn.innerHTML = '<span class="spinner"></span> Analysing...';
+
+      try {
+        const response = await fetch(`${API_BASE}/api/analyse`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' }
+        });
+        const data = await response.json();
+        // Analysis will come through WebSocket
+      } catch (error) {
+        console.error('Failed to trigger analysis:', error);
+        isAnalysing = false;
+        analyseBtn.disabled = false;
+        analyseBtn.innerHTML = '<i class="fas fa-robot"></i> Analyse Now';
+      }
+    }
+
+    // Event listeners
+    injectBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        injectScenario(btn.dataset.scenario);
+      });
+    });
+
+    resolveBtn.addEventListener('click', () => {
+      injectScenario('none');
+    });
+
+    analyseBtn.addEventListener('click', triggerAnalysis);
+
+    // Initialize
+    connectWebSocket();
+  </script>
+</body>
+</html>

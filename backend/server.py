@@ -1,0 +1,454 @@
+"""
+Production Failure Analyser - FastAPI Backend
+Real-time metrics simulation with AI-powered analysis using Gemini
+"""
+import os
+import json
+import asyncio
+import random
+from datetime import datetime, timezone
+from typing import List, Dict, Any, Optional
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+import httpx
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# Gemini API Configuration
+GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '')
+GEMINI_MODEL = 'gemini-2.0-flash'
+GEMINI_API_URL = f'https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent'
+
+# State
+current_scenario = 'none'
+scenario_start_time = 0
+last_analysis_time = 0
+ANALYSIS_COOLDOWN = 30  # seconds
+recent_logs: List[Dict[str, Any]] = []
+MAX_LOGS = 20
+
+# WebSocket connection manager
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        if websocket in self.active_connections:
+            self.active_connections.remove(websocket)
+
+    async def broadcast(self, message: dict):
+        disconnected = []
+        for connection in self.active_connections:
+            try:
+                await connection.send_json(message)
+            except Exception:
+                disconnected.append(connection)
+        for conn in disconnected:
+            self.disconnect(conn)
+
+manager = ConnectionManager()
+
+# Base healthy metrics
+base_metrics = {
+    'cpuUsage': 25,
+    'memoryUsage': 45,
+    'requestsPerSecond': 150,
+    'errorRate': 0.5,
+    'diskUsage': 55,
+    'dbResponseTime': 45,
+    'activeConnections': 120
+}
+
+# Log templates
+log_templates = {
+    'INFO': [
+        {'service': 'api-gateway', 'message': 'Request processed successfully'},
+        {'service': 'auth-service', 'message': 'User authentication completed'},
+        {'service': 'db-pool', 'message': 'Connection acquired from pool'},
+        {'service': 'cache-service', 'message': 'Cache hit for key: user_session'},
+        {'service': 'load-balancer', 'message': 'Traffic distributed to backend servers'},
+        {'service': 'scheduler', 'message': 'Scheduled job completed: cleanup_temp_files'},
+        {'service': 'metrics-collector', 'message': 'Metrics snapshot captured'}
+    ],
+    'WARN': [
+        {'service': 'api-gateway', 'message': 'Request latency above threshold: 850ms'},
+        {'service': 'db-pool', 'message': 'Connection pool utilization at 75%'},
+        {'service': 'memory-manager', 'message': 'Heap usage approaching warning threshold'},
+        {'service': 'rate-limiter', 'message': 'Client approaching rate limit'},
+        {'service': 'cache-service', 'message': 'Cache miss ratio increasing'}
+    ],
+    'ERROR': [
+        {'service': 'api-gateway', 'message': 'Internal server error: 500'},
+        {'service': 'auth-service', 'message': 'Authentication failed: invalid token'},
+        {'service': 'db-pool', 'message': 'Connection timeout after 5000ms'}
+    ]
+}
+
+# Scenario-specific error logs
+scenario_logs = {
+    'memory_leak': [
+        {'level': 'WARN', 'service': 'memory-manager', 'message': 'GC pressure detected - frequent collections'},
+        {'level': 'WARN', 'service': 'jvm-monitor', 'message': 'Old generation heap usage: 82%'},
+        {'level': 'ERROR', 'service': 'memory-manager', 'message': 'OutOfMemoryError: Java heap space'},
+        {'level': 'ERROR', 'service': 'container-runtime', 'message': 'Container approaching memory limit'},
+        {'level': 'WARN', 'service': 'memory-manager', 'message': 'Heap dump triggered - analyzing memory leak'},
+        {'level': 'ERROR', 'service': 'kubernetes', 'message': 'OOMKilled: container exceeded memory limit'}
+    ],
+    'db_timeout': [
+        {'level': 'WARN', 'service': 'db-pool', 'message': 'Connection pool exhausted - waiting for available connection'},
+        {'level': 'ERROR', 'service': 'db-pool', 'message': 'Connection timeout: unable to acquire connection after 5000ms'},
+        {'level': 'ERROR', 'service': 'database', 'message': 'Query timeout exceeded: SELECT * FROM users'},
+        {'level': 'WARN', 'service': 'db-pool', 'message': 'Active connections: 100/100 - pool saturated'},
+        {'level': 'ERROR', 'service': 'transaction-manager', 'message': 'Transaction rollback due to timeout'},
+        {'level': 'ERROR', 'service': 'db-pool', 'message': 'Database connection refused - max connections reached'}
+    ],
+    'api_failure': [
+        {'level': 'ERROR', 'service': 'api-gateway', 'message': 'HTTP 500 Internal Server Error - /api/users'},
+        {'level': 'ERROR', 'service': 'api-gateway', 'message': 'HTTP 503 Service Unavailable - upstream timeout'},
+        {'level': 'ERROR', 'service': 'load-balancer', 'message': 'No healthy upstream servers available'},
+        {'level': 'WARN', 'service': 'circuit-breaker', 'message': 'Circuit breaker OPEN for service: user-service'},
+        {'level': 'ERROR', 'service': 'api-gateway', 'message': 'Request failed after 3 retries'},
+        {'level': 'ERROR', 'service': 'health-check', 'message': 'Service health check failed: api-service'}
+    ],
+    'disk_full': [
+        {'level': 'WARN', 'service': 'disk-monitor', 'message': 'Disk usage at 92% - approaching critical threshold'},
+        {'level': 'ERROR', 'service': 'file-system', 'message': 'ENOSPC: no space left on device'},
+        {'level': 'ERROR', 'service': 'log-writer', 'message': 'Failed to write log file: disk full'},
+        {'level': 'ERROR', 'service': 'database', 'message': 'Write operation failed: insufficient disk space'},
+        {'level': 'WARN', 'service': 'kubernetes', 'message': 'Node disk pressure detected'},
+        {'level': 'ERROR', 'service': 'container-runtime', 'message': 'Container start failed: no space for layer extraction'}
+    ],
+    'deployment_regression': [
+        {'level': 'WARN', 'service': 'api-gateway', 'message': 'New error signature detected: NullPointerException in UserService'},
+        {'level': 'ERROR', 'service': 'api-gateway', 'message': 'Unhandled exception in new deployment: TypeError'},
+        {'level': 'WARN', 'service': 'metrics-collector', 'message': 'P99 latency increased 40% post-deployment'},
+        {'level': 'ERROR', 'service': 'feature-service', 'message': 'Feature flag evaluation failed - defaulting to off'},
+        {'level': 'WARN', 'service': 'canary-analysis', 'message': 'Canary showing degraded performance vs baseline'},
+        {'level': 'ERROR', 'service': 'api-gateway', 'message': 'HTTP 500 on new endpoint /api/v2/users'}
+    ]
+}
+
+current_metrics = dict(base_metrics)
+
+def fluctuate(base: float, range_val: float) -> float:
+    return base + (random.random() - 0.5) * range_val
+
+def generate_metrics() -> Dict[str, Any]:
+    global current_metrics, scenario_start_time
+    
+    elapsed = (datetime.now(timezone.utc).timestamp() - scenario_start_time) if scenario_start_time else 0
+    
+    metrics = {
+        'cpuUsage': min(100, max(0, fluctuate(base_metrics['cpuUsage'], 10))),
+        'memoryUsage': min(100, max(0, fluctuate(base_metrics['memoryUsage'], 8))),
+        'requestsPerSecond': max(0, int(fluctuate(base_metrics['requestsPerSecond'], 20))),
+        'errorRate': max(0, fluctuate(base_metrics['errorRate'], 0.5)),
+        'diskUsage': min(100, max(0, fluctuate(base_metrics['diskUsage'], 3))),
+        'dbResponseTime': max(10, int(fluctuate(base_metrics['dbResponseTime'], 15))),
+        'activeConnections': max(0, int(fluctuate(base_metrics['activeConnections'], 15)))
+    }
+    
+    # Apply scenario effects
+    if current_scenario == 'memory_leak':
+        metrics['memoryUsage'] = min(98, 60 + elapsed * 2 + random.random() * 5)
+        metrics['cpuUsage'] = min(85, 40 + elapsed * 0.5)
+    elif current_scenario == 'db_timeout':
+        metrics['dbResponseTime'] = min(8000, 500 + elapsed * 200 + random.random() * 500)
+        metrics['errorRate'] = min(35, 5 + elapsed * 1.5)
+        metrics['activeConnections'] = min(200, 150 + elapsed * 3)
+    elif current_scenario == 'api_failure':
+        metrics['errorRate'] = min(50, 15 + elapsed * 2 + random.random() * 10)
+        metrics['requestsPerSecond'] = max(20, 150 - elapsed * 5)
+    elif current_scenario == 'disk_full':
+        metrics['diskUsage'] = min(99, 75 + elapsed * 1.5)
+    elif current_scenario == 'deployment_regression':
+        metrics['errorRate'] = min(25, 3 + elapsed * 1)
+        metrics['dbResponseTime'] = min(2000, 100 + elapsed * 50)
+        metrics['requestsPerSecond'] = max(50, 150 - elapsed * 3)
+    
+    # Round values
+    metrics['cpuUsage'] = round(metrics['cpuUsage'], 1)
+    metrics['memoryUsage'] = round(metrics['memoryUsage'], 1)
+    metrics['errorRate'] = round(metrics['errorRate'], 1)
+    metrics['diskUsage'] = round(metrics['diskUsage'], 1)
+    metrics['dbResponseTime'] = int(metrics['dbResponseTime'])
+    
+    current_metrics = metrics
+    return metrics
+
+def generate_log() -> Dict[str, Any]:
+    global recent_logs
+    now = datetime.now(timezone.utc).isoformat()
+    
+    # Scenario-specific logs
+    if current_scenario != 'none' and random.random() > 0.3:
+        scenario_log_list = scenario_logs.get(current_scenario, [])
+        if scenario_log_list:
+            log = random.choice(scenario_log_list)
+            log_entry = {
+                'timestamp': now,
+                'level': log['level'],
+                'service': log['service'],
+                'message': log['message']
+            }
+            recent_logs.append(log_entry)
+            if len(recent_logs) > MAX_LOGS:
+                recent_logs.pop(0)
+            return log_entry
+    
+    # Normal logs
+    levels = ['INFO', 'INFO', 'INFO', 'WARN']
+    level = random.choice(levels)
+    templates = log_templates[level]
+    template = random.choice(templates)
+    
+    log_entry = {
+        'timestamp': now,
+        'level': level,
+        'service': template['service'],
+        'message': template['message']
+    }
+    
+    recent_logs.append(log_entry)
+    if len(recent_logs) > MAX_LOGS:
+        recent_logs.pop(0)
+    
+    return log_entry
+
+def check_thresholds(metrics: Dict[str, Any]) -> bool:
+    global last_analysis_time
+    now = datetime.now(timezone.utc).timestamp()
+    
+    if now - last_analysis_time < ANALYSIS_COOLDOWN:
+        return False
+    
+    if (metrics['memoryUsage'] > 85 or
+        metrics['errorRate'] > 10 or
+        metrics['dbResponseTime'] > 2000 or
+        metrics['diskUsage'] > 90 or
+        metrics['cpuUsage'] > 90):
+        return True
+    
+    return False
+
+async def analyze_with_gemini() -> Dict[str, Any]:
+    global last_analysis_time
+    
+    if not GEMINI_API_KEY:
+        return {
+            'severity': 'unknown',
+            'rootCause': 'AI analysis unavailable - Gemini API not configured',
+            'evidence': ['GEMINI_API_KEY not set or invalid'],
+            'immediateActions': ['Configure GEMINI_API_KEY in environment variables'],
+            'affectedComponents': ['ai-service'],
+            'estimatedImpact': 'Manual analysis required'
+        }
+    
+    prompt = f"""You are a senior SRE (Site Reliability Engineer). Analyse the following production metrics and recent logs and respond ONLY with valid JSON (no markdown, no explanation outside JSON).
+
+Current metrics:
+{json.dumps(current_metrics, indent=2)}
+
+Recent log lines (last 20):
+{chr(10).join([f"[{l['timestamp']}] {l['level']} [{l['service']}] {l['message']}" for l in recent_logs])}
+
+Respond with this exact JSON structure:
+{{
+  "severity": "critical" | "high" | "medium" | "low",
+  "rootCause": "one sentence plain English root cause",
+  "evidence": ["evidence point 1", "evidence point 2", "evidence point 3"],
+  "immediateActions": ["action 1", "action 2", "action 3"],
+  "affectedComponents": ["component1", "component2"],
+  "estimatedImpact": "plain English impact description"
+}}"""
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(
+                f'{GEMINI_API_URL}?key={GEMINI_API_KEY}',
+                json={
+                    'contents': [{'parts': [{'text': prompt}]}],
+                    'generationConfig': {
+                        'temperature': 0.7,
+                        'maxOutputTokens': 1024
+                    }
+                }
+            )
+            
+            if response.status_code != 200:
+                raise Exception(f'Gemini API error: {response.status_code} - {response.text}')
+            
+            result = response.json()
+            text = result['candidates'][0]['content']['parts'][0]['text']
+            
+            # Strip markdown code fences if present
+            text = text.strip()
+            if text.startswith('```json'):
+                text = text[7:]
+            if text.startswith('```'):
+                text = text[3:]
+            if text.endswith('```'):
+                text = text[:-3]
+            text = text.strip()
+            
+            analysis = json.loads(text)
+            last_analysis_time = datetime.now(timezone.utc).timestamp()
+            return analysis
+            
+    except Exception as e:
+        print(f'Gemini analysis error: {e}')
+        return {
+            'severity': 'unknown',
+            'rootCause': f'AI analysis failed: {str(e)}',
+            'evidence': ['Error during Gemini API call'],
+            'immediateActions': ['Check API key', 'Retry analysis manually'],
+            'affectedComponents': ['ai-service'],
+            'estimatedImpact': 'Manual analysis may be required'
+        }
+
+# Background tasks
+async def metrics_broadcaster():
+    while True:
+        try:
+            metrics = generate_metrics()
+            await manager.broadcast({
+                'type': 'metrics',
+                'data': {**metrics, 'timestamp': datetime.now(timezone.utc).isoformat()}
+            })
+            
+            # Check thresholds for auto-analysis
+            if check_thresholds(metrics):
+                print('Threshold breach detected, triggering AI analysis...')
+                analysis = await analyze_with_gemini()
+                await manager.broadcast({
+                    'type': 'ai_analysis',
+                    'data': {**analysis, 'timestamp': datetime.now(timezone.utc).isoformat()}
+                })
+        except Exception as e:
+            print(f'Metrics broadcast error: {e}')
+        
+        await asyncio.sleep(2)
+
+async def log_broadcaster():
+    while True:
+        try:
+            log = generate_log()
+            await manager.broadcast({
+                'type': 'log',
+                'data': log
+            })
+        except Exception as e:
+            print(f'Log broadcast error: {e}')
+        
+        await asyncio.sleep(2)
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    asyncio.create_task(metrics_broadcaster())
+    asyncio.create_task(log_broadcaster())
+    print('Background tasks started')
+    yield
+    # Shutdown
+    print('Shutting down...')
+
+# FastAPI app
+app = FastAPI(title='Production Failure Analyser', lifespan=lifespan)
+
+# Serve static files
+app.mount('/static', StaticFiles(directory='/app/backend/public'), name='static')
+
+# Pydantic models
+class InjectRequest(BaseModel):
+    scenario: str
+
+class AnalysisResponse(BaseModel):
+    severity: str
+    rootCause: str
+    evidence: List[str]
+    immediateActions: List[str]
+    affectedComponents: List[str]
+    estimatedImpact: str
+
+# REST endpoints
+@app.get('/api/health')
+async def health_check():
+    return {'status': 'ok'}
+
+@app.post('/api/inject')
+async def inject_scenario(request: InjectRequest):
+    global current_scenario, scenario_start_time
+    
+    valid_scenarios = ['memory_leak', 'db_timeout', 'api_failure', 'disk_full', 'deployment_regression', 'none']
+    
+    if request.scenario not in valid_scenarios:
+        raise HTTPException(status_code=400, detail='Invalid scenario')
+    
+    current_scenario = request.scenario
+    scenario_start_time = datetime.now(timezone.utc).timestamp()
+    
+    print(f'Scenario changed to: {request.scenario}')
+    
+    await manager.broadcast({
+        'type': 'scenario_changed',
+        'data': {'scenario': request.scenario}
+    })
+    
+    return {'success': True, 'scenario': request.scenario}
+
+@app.post('/api/analyse')
+async def manual_analyse():
+    print('Manual analysis requested')
+    analysis = await analyze_with_gemini()
+    
+    await manager.broadcast({
+        'type': 'ai_analysis',
+        'data': {**analysis, 'timestamp': datetime.now(timezone.utc).isoformat()}
+    })
+    
+    return analysis
+
+# WebSocket endpoint
+@app.websocket('/api/ws')
+async def websocket_endpoint(websocket: WebSocket):
+    await manager.connect(websocket)
+    print('Client connected')
+    
+    # Send current state
+    await websocket.send_json({
+        'type': 'scenario_changed',
+        'data': {'scenario': current_scenario}
+    })
+    
+    try:
+        while True:
+            # Keep connection alive by receiving messages (if any)
+            try:
+                await asyncio.wait_for(websocket.receive_text(), timeout=30.0)
+            except asyncio.TimeoutError:
+                # Send a ping to keep connection alive
+                pass
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)
+        print('Client disconnected')
+    except Exception as e:
+        manager.disconnect(websocket)
+        print(f'WebSocket error: {e}')
+
+# Serve frontend
+@app.get('/')
+async def serve_frontend():
+    return FileResponse('/app/backend/public/index.html')
+
+if __name__ == '__main__':
+    import uvicorn
+    uvicorn.run(app, host='0.0.0.0', port=8001)
