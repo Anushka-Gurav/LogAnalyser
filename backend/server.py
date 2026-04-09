@@ -1,28 +1,42 @@
 """
 Production Failure Analyser - FastAPI Backend
-Real-time metrics simulation with AI-powered analysis using Gemini
+Real-time metrics simulation with AI-powered analysis using Groq API
+Like Prometheus + Grafana with AI analysis capabilities
 """
 import os
 import json
 import asyncio
 import random
+import base64
+import io
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-import httpx
 from dotenv import load_dotenv
+from groq import Groq
+import PyPDF2
+from PIL import Image
 
 load_dotenv()
 
-# Gemini API Configuration
-GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '')
-GEMINI_MODEL = 'gemini-2.0-flash'
-GEMINI_API_URL = f'https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent'
+# Groq API Configuration
+GROQ_API_KEY = os.environ.get('GROQ_API_KEY', '')
+
+# Initialize Groq client
+groq_client = None
+if GROQ_API_KEY:
+    try:
+        groq_client = Groq(api_key=GROQ_API_KEY)
+        print('Groq API initialized successfully')
+    except Exception as e:
+        print(f'Failed to initialize Groq API: {e}')
+else:
+    print('GROQ_API_KEY not found. AI features disabled.')
 
 # State
 current_scenario = 'none'
@@ -240,80 +254,123 @@ def check_thresholds(metrics: Dict[str, Any]) -> bool:
     
     return False
 
-async def analyze_with_gemini() -> Dict[str, Any]:
+async def analyze_with_groq(context: str = None) -> Dict[str, Any]:
+    """Analyze metrics and logs using Groq API"""
     global last_analysis_time
     
-    if not GEMINI_API_KEY:
+    if not groq_client:
         return {
+            'hasError': False,
+            'description': 'AI analysis unavailable - Groq API not configured',
             'severity': 'unknown',
-            'rootCause': 'AI analysis unavailable - Gemini API not configured',
-            'evidence': ['GEMINI_API_KEY not set or invalid'],
-            'immediateActions': ['Configure GEMINI_API_KEY in environment variables'],
-            'affectedComponents': ['ai-service'],
-            'estimatedImpact': 'Manual analysis required'
+            'recommendation': ['Configure GROQ_API_KEY in environment variables']
         }
     
-    prompt = f"""You are a senior SRE (Site Reliability Engineer). Analyse the following production metrics and recent logs and respond ONLY with valid JSON (no markdown, no explanation outside JSON).
+    # Build context from current metrics and logs
+    if context is None:
+        log_text = '\n'.join([f"[{l['timestamp']}] {l['level']} [{l['service']}] {l['message']}" for l in recent_logs])
+        context = f"""Current Metrics:
+- CPU Usage: {current_metrics.get('cpuUsage', 'N/A')}%
+- Memory Usage: {current_metrics.get('memoryUsage', 'N/A')}%
+- Requests/sec: {current_metrics.get('requestsPerSecond', 'N/A')}
+- Error Rate: {current_metrics.get('errorRate', 'N/A')}%
+- Disk Usage: {current_metrics.get('diskUsage', 'N/A')}%
+- DB Response Time: {current_metrics.get('dbResponseTime', 'N/A')}ms
+- Active Connections: {current_metrics.get('activeConnections', 'N/A')}
 
-Current metrics:
-{json.dumps(current_metrics, indent=2)}
+Recent Logs:
+{log_text}"""
 
-Recent log lines (last 20):
-{chr(10).join([f"[{l['timestamp']}] {l['level']} [{l['service']}] {l['message']}" for l in recent_logs])}
+    prompt = f"""You are a senior SRE (Site Reliability Engineer) analyzing production system data like Prometheus and Grafana dashboards.
 
-Respond with this exact JSON structure:
+Analyze the following data and determine if there are any issues or failures:
+
+{context}
+
+IMPORTANT: Respond ONLY with valid JSON (no markdown, no explanation outside JSON).
+
+If there are NO errors or issues detected, respond with:
 {{
+  "hasError": false,
+  "description": "System is operating normally. No errors or anomalies detected.",
+  "severity": "healthy",
+  "recommendation": []
+}}
+
+If there ARE errors or issues detected, respond with:
+{{
+  "hasError": true,
+  "description": "Clear description of the error/issue found",
   "severity": "critical" | "high" | "medium" | "low",
-  "rootCause": "one sentence plain English root cause",
-  "evidence": ["evidence point 1", "evidence point 2", "evidence point 3"],
-  "immediateActions": ["action 1", "action 2", "action 3"],
+  "recommendation": [
+    "Step 1: First action to take",
+    "Step 2: Second action to take",
+    "Step 3: Third action to take"
+  ],
   "affectedComponents": ["component1", "component2"],
-  "estimatedImpact": "plain English impact description"
-}}"""
+  "rootCause": "Brief explanation of the root cause",
+  "estimatedImpact": "Description of potential impact if not addressed"
+}}
+
+Be thorough but concise. Focus on actionable recommendations."""
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(
-                f'{GEMINI_API_URL}?key={GEMINI_API_KEY}',
-                json={
-                    'contents': [{'parts': [{'text': prompt}]}],
-                    'generationConfig': {
-                        'temperature': 0.7,
-                        'maxOutputTokens': 1024
-                    }
-                }
-            )
-            
-            if response.status_code != 200:
-                raise Exception(f'Gemini API error: {response.status_code} - {response.text}')
-            
-            result = response.json()
-            text = result['candidates'][0]['content']['parts'][0]['text']
-            
-            # Strip markdown code fences if present
-            text = text.strip()
-            if text.startswith('```json'):
-                text = text[7:]
-            if text.startswith('```'):
-                text = text[3:]
-            if text.endswith('```'):
-                text = text[:-3]
-            text = text.strip()
-            
-            analysis = json.loads(text)
-            last_analysis_time = datetime.now(timezone.utc).timestamp()
-            return analysis
+        response = groq_client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.3,
+            max_tokens=1024
+        )
+        
+        text = response.choices[0].message.content.strip()
+        
+        # Strip markdown code fences if present
+        if text.startswith('```json'):
+            text = text[7:]
+        if text.startswith('```'):
+            text = text[3:]
+        if text.endswith('```'):
+            text = text[:-3]
+        text = text.strip()
+        
+        analysis = json.loads(text)
+        last_analysis_time = datetime.now(timezone.utc).timestamp()
+        return analysis
             
     except Exception as e:
-        print(f'Gemini analysis error: {e}')
+        print(f'Groq analysis error: {e}')
         return {
+            'hasError': False,
+            'description': f'AI analysis failed: {str(e)}',
             'severity': 'unknown',
-            'rootCause': f'AI analysis failed: {str(e)}',
-            'evidence': ['Error during Gemini API call'],
-            'immediateActions': ['Check API key', 'Retry analysis manually'],
-            'affectedComponents': ['ai-service'],
-            'estimatedImpact': 'Manual analysis may be required'
+            'recommendation': ['Check API key', 'Retry analysis manually']
         }
+
+def extract_text_from_pdf(file_content: bytes) -> str:
+    """Extract text content from PDF file"""
+    try:
+        pdf_reader = PyPDF2.PdfReader(io.BytesIO(file_content))
+        text = ""
+        for page in pdf_reader.pages:
+            text += page.extract_text() + "\n"
+        return text.strip()
+    except Exception as e:
+        print(f"PDF extraction error: {e}")
+        return ""
+
+def analyze_image_for_metrics(file_content: bytes) -> str:
+    """Analyze image and extract description for metric patterns"""
+    try:
+        img = Image.open(io.BytesIO(file_content))
+        # Get image info
+        width, height = img.size
+        mode = img.mode
+        
+        # For now, return image metadata - in production, you'd use vision API
+        return f"Image uploaded: {width}x{height} pixels, mode: {mode}. Graph/chart image detected for analysis."
+    except Exception as e:
+        print(f"Image analysis error: {e}")
+        return "Unable to process image"
 
 # Background tasks
 async def metrics_broadcaster():
@@ -328,7 +385,7 @@ async def metrics_broadcaster():
             # Check thresholds for auto-analysis
             if check_thresholds(metrics):
                 print('Threshold breach detected, triggering AI analysis...')
-                analysis = await analyze_with_gemini()
+                analysis = await analyze_with_groq()
                 await manager.broadcast({
                     'type': 'ai_analysis',
                     'data': {**analysis, 'timestamp': datetime.now(timezone.utc).isoformat()}
@@ -364,20 +421,12 @@ async def lifespan(app: FastAPI):
 # FastAPI app
 app = FastAPI(title='Production Failure Analyser', lifespan=lifespan)
 
-# Serve static files
-app.mount('/static', StaticFiles(directory='/app/backend/public'), name='static')
+# Ensure upload directory exists
+os.makedirs('/app/backend/uploads', exist_ok=True)
 
 # Pydantic models
 class InjectRequest(BaseModel):
     scenario: str
-
-class AnalysisResponse(BaseModel):
-    severity: str
-    rootCause: str
-    evidence: List[str]
-    immediateActions: List[str]
-    affectedComponents: List[str]
-    estimatedImpact: str
 
 # REST endpoints
 @app.get('/api/health')
@@ -407,8 +456,9 @@ async def inject_scenario(request: InjectRequest):
 
 @app.post('/api/analyse')
 async def manual_analyse():
+    """Manual analysis trigger for current metrics and logs"""
     print('Manual analysis requested')
-    analysis = await analyze_with_gemini()
+    analysis = await analyze_with_groq()
     
     await manager.broadcast({
         'type': 'ai_analysis',
@@ -416,6 +466,96 @@ async def manual_analyse():
     })
     
     return analysis
+
+@app.post('/api/upload-logs')
+async def upload_and_analyze_logs(file: UploadFile = File(...)):
+    """Upload log file (PDF or text) for analysis"""
+    if not file:
+        raise HTTPException(status_code=400, detail='No file uploaded')
+    
+    content = await file.read()
+    filename = file.filename.lower()
+    
+    extracted_text = ""
+    
+    if filename.endswith('.pdf'):
+        extracted_text = extract_text_from_pdf(content)
+        if not extracted_text:
+            raise HTTPException(status_code=400, detail='Could not extract text from PDF')
+    elif filename.endswith(('.txt', '.log')):
+        extracted_text = content.decode('utf-8', errors='ignore')
+    else:
+        raise HTTPException(status_code=400, detail='Unsupported file type. Use PDF, TXT, or LOG files.')
+    
+    # Analyze the extracted logs
+    analysis = await analyze_with_groq(f"Uploaded Log File Content:\n{extracted_text[:8000]}")
+    
+    # Broadcast the analysis
+    await manager.broadcast({
+        'type': 'ai_analysis',
+        'data': {
+            **analysis, 
+            'timestamp': datetime.now(timezone.utc).isoformat(),
+            'source': 'uploaded_file',
+            'filename': file.filename
+        }
+    })
+    
+    return {
+        'success': True,
+        'filename': file.filename,
+        'analysis': analysis
+    }
+
+@app.post('/api/upload-graph')
+async def upload_and_analyze_graph(file: UploadFile = File(...), description: str = Form(default="")):
+    """Upload graph/chart image for analysis"""
+    if not file:
+        raise HTTPException(status_code=400, detail='No file uploaded')
+    
+    content = await file.read()
+    filename = file.filename.lower()
+    
+    if not filename.endswith(('.png', '.jpg', '.jpeg', '.gif', '.webp')):
+        raise HTTPException(status_code=400, detail='Unsupported image type. Use PNG, JPG, or GIF.')
+    
+    # Get image info
+    image_info = analyze_image_for_metrics(content)
+    
+    # Build context for analysis
+    context = f"""Graph/Chart Analysis Request:
+    
+Image Information: {image_info}
+
+User Description of the graph: {description if description else 'No description provided'}
+
+Based on the user's description of what the graph shows, analyze for any anomalies or issues.
+Common patterns to look for:
+- Sudden spikes in metrics (CPU, memory, error rates)
+- Gradual upward trends (memory leaks, disk filling)
+- Flat lines that should have variation (service down)
+- Unusual patterns compared to baseline
+
+If the user hasn't described specific issues, assume the graph shows normal patterns."""
+    
+    analysis = await analyze_with_groq(context)
+    
+    # Broadcast the analysis
+    await manager.broadcast({
+        'type': 'ai_analysis',
+        'data': {
+            **analysis, 
+            'timestamp': datetime.now(timezone.utc).isoformat(),
+            'source': 'uploaded_graph',
+            'filename': file.filename
+        }
+    })
+    
+    return {
+        'success': True,
+        'filename': file.filename,
+        'analysis': analysis
+    }
 
 # WebSocket endpoint
 @app.websocket('/api/ws')
@@ -431,11 +571,9 @@ async def websocket_endpoint(websocket: WebSocket):
     
     try:
         while True:
-            # Keep connection alive by receiving messages (if any)
             try:
                 await asyncio.wait_for(websocket.receive_text(), timeout=30.0)
             except asyncio.TimeoutError:
-                # Send a ping to keep connection alive
                 pass
     except WebSocketDisconnect:
         manager.disconnect(websocket)

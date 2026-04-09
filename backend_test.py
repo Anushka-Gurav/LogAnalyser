@@ -97,7 +97,7 @@ class ProductionAnalyserTester:
             
             # Check if response has expected AI analysis structure
             if success and data:
-                expected_fields = ['severity', 'rootCause', 'evidence', 'immediateActions', 'affectedComponents', 'estimatedImpact']
+                expected_fields = ['hasError', 'description', 'severity', 'recommendation']
                 has_fields = all(field in data for field in expected_fields)
                 return self.log_test(
                     "Manual Analysis", 
